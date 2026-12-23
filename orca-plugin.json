@@ -1,0 +1,62 @@
+{
+  "manifestVersion": 2,
+  "id": "grill-list",
+  "name": "Grill List",
+  "version": "0.1.0",
+  "description": "Keeps the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. Agents write to it with MCP tools; the panel shows you what is still open in the focused workspace.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "grill-list",
+        "title": "Grill List",
+        "icon": {
+          "path": "M 4 5 H 20 M 8 12 H 20 M 12 19 H 20 M 4 9 V 12 H 5 M 8 16 V 19 H 9",
+          "mode": "stroke"
+        },
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "grillList.summary",
+        "title": "Grill List: Show this workspace's open questions"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "grill-list",
+        "url": "http://127.0.0.1:28617/mcp"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "open",
+        "icon": "flag",
+        "text": "Grill List",
+        "tooltip": "Grill List: open questions in this workspace",
+        "command": "grillList.summary"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
