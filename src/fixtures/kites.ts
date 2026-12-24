@@ -10,7 +10,7 @@ export const KITES = readFileSync('src/fixtures/kites/grill-list.md', 'utf8')
 
 export const CONTEXT = { workspaceId: 'w-kites', branch: 'feat/wind-alerts', displayName: 'wind-alerts', terminals: [] }
 export const workspaceAt = (path: string) => ({ id: 'w-kites', kind: 'worktree' as const, name: 'wind-alerts', path, branch: 'feat/wind-alerts', hostId: 'local' })
-export const kitesView = (): View => ({ workspace: 'wind-alerts', ...parse(KITES), changedAt: Date.now() - 5 * 60_000 })
+export const kitesView = (): View => ({ workspace: 'wind-alerts', ...parse(KITES), problem: null, changedAt: Date.now() - 5 * 60_000 })
 
 export function writeList(folder: string, text: string): void {
   mkdirSync(dirname(join(folder, FILE)), { recursive: true })

@@ -1,6 +1,6 @@
-// Reads .orca/grill-list.md. Agents and people write it by hand, so this takes whatever it can make
-// sense of, and says what it could not: a question that silently goes missing is the one thing
-// this plugin is there to prevent.
+// Reads .orca/grill-list.md. Agents and people also write it by hand, so this takes whatever it can
+// make sense of, and says what it could not: a question that silently goes missing is the one thing
+// this plugin is there to prevent. src/edit.ts changes the file.
 import { byId, type Question, type Status } from './list'
 
 /** Where the list is, from the workspace's folder. */
@@ -8,16 +8,16 @@ export const FILE = '.orca/grill-list.md'
 
 export type Parsed = {
   questions: Question[]
-  /** What does not add up, in words for the panel. The questions are still shown. */
+  /** What does not add up, in words for the panel and the agent. The questions are still shown. */
   notices: string[]
   /** Why nothing could be read, when the file holds text but no question. */
   error: string | null
 }
 
-const HEADING = /^#{1,6}\s+(.*?)\s*#*$/
-const QUESTION = /^(?:\*\*|__)?\s*Q\s?(\d+)\b\s*(?:\*\*|__)?\s*[:.)–—-]?\s*(.*)$/i
-const FIELD = /^(?:[-*+]\s+)?(?:\*\*|__)?(state|status|after|parent|depends on|recommended(?: answer)?|recommendation|answer|reason|before)\s*(?:(?:\*\*|__)\s*:|:\s*(?:\*\*|__)?)\s*(.*)$/i
-const FENCE = /^\s*(`{3,}|~{3,})/
+export const HEADING = /^#{1,6}\s+(.*?)\s*#*$/
+export const QUESTION = /^(?:\*\*|__)?\s*Q\s?(\d+)\b\s*(?:\*\*|__)?\s*[:.)–—-]?\s*(.*)$/i
+export const FIELD = /^(?:[-*+]\s+)?(?:\*\*|__)?(state|status|after|parent|depends on|recommended(?: answer)?|recommendation|answer|reason|before)\s*(?:(?:\*\*|__)\s*:|:\s*(?:\*\*|__)?)\s*(.*)$/i
+export const FENCE = /^\s*(`{3,}|~{3,})/
 
 type Field = 'state' | 'after' | 'recommended' | 'answer' | 'reason' | 'before'
 const fieldOf = (name: string): Field => {
@@ -37,14 +37,15 @@ const STATES: Record<string, Status> = {
   dropped: 'dropped'
 }
 
-type Draft = { id: string; title: string; line: number; body: string[]; fields: { name: Field; lines: string[] }[] }
+/** `at` counts lines from 0: where the heading or the field starts. */
+export type Draft = { id: string; title: string; at: number; body: string[]; fields: { name: Field; at: number; lines: string[] }[] }
 
 const unindent = (lines: readonly string[]): string => {
   const depth = Math.min(...lines.slice(1).filter((line) => line.trim()).map((line) => /^\s*/.exec(line)![0].length))
   return [lines[0], ...lines.slice(1).map((line) => line.slice(Math.min(depth, line.length)))].join('\n').trim()
 }
 
-function drafts(text: string): { found: Draft[]; notices: string[]; stray: boolean } {
+export function drafts(text: string): { found: Draft[]; notices: string[]; stray: boolean } {
   const found: Draft[] = []
   const notices: string[] = []
   let stray = false
@@ -63,7 +64,7 @@ function drafts(text: string): { found: Draft[]; notices: string[]; stray: boole
       const heading = HEADING.exec(line)?.[1]
       const question = heading === undefined ? null : QUESTION.exec(heading)
       if (question) {
-        current = { id: `Q${Number(question[1])}`, title: question[2].replace(/(?:\*\*|__)$/, '').trim(), line: index + 1, body: [], fields: [] }
+        current = { id: `Q${Number(question[1])}`, title: question[2].replace(/(?:\*\*|__)$/, '').trim(), at: index, body: [], fields: [] }
         found.push(current)
         section = null
         field = null
@@ -85,7 +86,7 @@ function drafts(text: string): { found: Draft[]; notices: string[]; stray: boole
       const given = current ? FIELD.exec(line) : null
       if (current && given) {
         field = [given[2]]
-        current.fields.push({ name: fieldOf(given[1]), lines: field })
+        current.fields.push({ name: fieldOf(given[1]), at: index, lines: field })
         continue
       }
     }
@@ -117,7 +118,7 @@ export function parse(text: string): Parsed {
   const questions = found.map((draft): Question => {
     let id = draft.id
     if (taken.has(id)) {
-      notices.push(`${draft.id} is in the file twice (again on line ${draft.line}).`)
+      notices.push(`${draft.id} is in the file twice (again on line ${draft.at + 1}).`)
       for (let n = 2; taken.has(id); n += 1) id = `${draft.id} (${n})`
     }
     taken.add(id)

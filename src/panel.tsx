@@ -157,6 +157,11 @@ export default function Panel() {
           {error}
         </Callout>
       )}
+      {now?.problem && (
+        <Callout tone="danger" title="Agents cannot use the list">
+          {now.problem}
+        </Callout>
+      )}
       {now?.workspace && <Heading level={2}>{now.workspace}</Heading>}
       {now?.error && (
         <Callout tone="danger" title="There may be questions here">

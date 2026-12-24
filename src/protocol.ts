@@ -11,6 +11,8 @@ export type View = {
   notices: string[]
   /** Why there may be questions that are not shown. */
   error: string | null
+  /** Why agents cannot reach the list, whatever the workspace. */
+  problem: string | null
   /** When the file last changed. */
   changedAt: number | null
 }

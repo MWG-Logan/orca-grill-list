@@ -16,7 +16,7 @@ const showing = async (first: View) => {
     }
   }
 }
-const nothing: View = { workspace: 'sails', questions: null, notices: [], error: null, changedAt: null }
+const nothing: View = { workspace: 'sails', questions: null, notices: [], error: null, problem: null, changedAt: null }
 
 test('shows the counts, the tree, and the first question to answer', async () => {
   const { drawn, text } = await showing(kitesView())
@@ -51,5 +51,7 @@ test('says what is wrong with a file, and never calls an unread one empty', asyn
   await now({ ...nothing, error: 'It could not be read.' })
   assert.match(text(), /There may be questions here.*It could not be read/)
   assert.ok(!text().includes('No questions'))
+  await now({ ...kitesView(), problem: 'Port 1 is not free.' })
+  assert.match(text(), /Agents cannot use the list.*Port 1 is not free.*to answer/)
   await drawn.unmount()
 })

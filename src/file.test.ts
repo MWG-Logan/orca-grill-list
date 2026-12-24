@@ -82,11 +82,9 @@ test('tells an empty file from one it cannot read', () => {
   for (const text of ['Which color?', '# Questions\n\n- Which color?', '## Which color?']) assert.match(parse(text).error ?? '', /no question/)
 })
 
-test('the README tells agents the same path, and an example this reads', () => {
+test('the README shows an example this reads, and the path it is read from', () => {
   const readme = readFileSync('README.md', 'utf8')
-  const block = /<!-- block -->\s*````markdown\n([\s\S]*?)\n````/.exec(readme)?.[1] ?? ''
-  assert.ok(block.includes(FILE))
-  const example = /```markdown\n([\s\S]*?)\n```/.exec(block)?.[1] ?? ''
-  const { questions, notices } = parse(example)
-  assert.deepEqual([questions.map((q) => q.status), notices], [['answered', 'open'], []])
+  assert.ok(readme.includes(FILE))
+  const { questions } = parse(/```markdown\n([\s\S]*?)\n```/.exec(readme)?.[1] ?? '')
+  assert.deepEqual(questions.map((q) => [q.id, q.status, q.recommended]), [['Q2', 'open', 'Gusts of 45 km/h.']])
 })
