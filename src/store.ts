@@ -1,74 +1,58 @@
-// Reads and writes the one file, .orca/grill-list.md in a workspace's folder.
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { ListError } from './edit'
-import { FILE } from './file'
+// The lists in the plugin's own storage, one key per workspace. Nothing is written in a workspace.
+import { createHash } from 'node:crypto'
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import { ListError, type List } from './list'
 
-/** Far more than any list, and little enough to send to the panel. */
-export const MAX_BYTES = 512 * 1024
+/** The most Orca keeps under one key. */
+const MAX_BYTES = 256 * 1024
+/** How long a list outlives a workspace that Orca no longer lists. */
+const KEEP_MS = 30 * 24 * 3_600_000
 
-const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code
-const missing = (error: unknown): null => {
-  if (codeOf(error) === 'ENOENT') return null
-  throw error
-}
+/** From Orca's id for the workspace, not its folder: a worktree and its parent checkout differ, a
+ *  moved folder keeps its list, and a new workspace in an old one's place starts empty. A hash,
+ *  because a key holds 256 characters. */
+export const keyOf = (workspaceId: string): string => `list:${createHash('sha256').update(workspaceId).digest('hex').slice(0, 32)}`
 
-/** The file's text and date, or null when there is none. A cloned repository could hold a link in
- *  its place, which would lead this to a file elsewhere, so a link is refused. */
-export async function readList(workspace: string): Promise<{ text: string; changedAt: number } | null> {
-  const path = join(workspace, FILE)
-  for (const part of [join(workspace, '.orca'), path]) {
-    if ((await lstat(part).catch(missing))?.isSymbolicLink()) throw new ListError(`${part} is a link, so Grill List does not use it.`)
+export type Store = ReturnType<typeof storeOf>
+
+export function storeOf({ storage }: Pick<OrcaWorkerApi, 'storage'>) {
+  let last: Promise<unknown> = Promise.resolve()
+  /** One change at a time, so that calls made together all count. */
+  const queued = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = last.then(work)
+    last = run.catch(() => undefined)
+    return run
   }
-  const info = await stat(path).catch(missing)
-  if (!info) return null
-  if (info.size > MAX_BYTES) throw new ListError(`${FILE} is larger than ${MAX_BYTES / 1024} KiB, so it was not read.`)
-  const bytes = await readFile(path)
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), changedAt: info.mtimeMs }
-  } catch {
-    throw new ListError(`${FILE} is not UTF-8 text, so it was not read. Save it as UTF-8.`)
-  }
-}
-
-/** Git should not pick up working notes. Only with a new list, so deleting this file sticks. */
-const ignore = (workspace: string): Promise<void> =>
-  writeFile(join(workspace, '.orca', '.gitignore'), '.gitignore\ngrill-list.md\n', { flag: 'wx' }).catch((error) => {
-    if (codeOf(error) !== 'EEXIST') throw error
-  })
-
-let last: Promise<unknown> = Promise.resolve()
-
-/** One change at a time, so that calls made together all count. The file is replaced whole, so
- *  nobody reads half of it. */
-export function changeList<T extends { text: string }>(workspace: string, change: (text: string) => T): Promise<T> {
-  const run = last.then(async () => {
-    const path = join(workspace, FILE)
-    const next = `${path}.new`
-    for (let tries = 0; tries < 5; tries += 1) {
-      const before = await readList(workspace)
-      const result = change(before?.text ?? '')
-      if (result.text === (before?.text ?? '')) return result
-      if (Buffer.byteLength(result.text) > MAX_BYTES) throw new ListError(`The list would be larger than ${MAX_BYTES / 1024} KiB, so nothing was changed.`)
-      // Not recursive: a workspace that was deleted must not come back as an empty folder.
-      await mkdir(join(workspace, '.orca')).catch((error) => {
-        if (codeOf(error) !== 'EEXIST') throw error
-      })
-      if (!before) await ignore(workspace)
-      await rm(next, { force: true })
-      try {
-        await writeFile(next, result.text, { flag: 'wx' })
-        // Somebody saved the file meanwhile: start again from what they wrote.
-        if ((await readList(workspace))?.text !== before?.text) continue
-        await rename(next, path)
-        return result
-      } finally {
-        await rm(next, { force: true })
-      }
+  const read = async (key: string): Promise<List | null> => (await storage.get(key)) as List | null
+  const write = async (key: string, list: List): Promise<void> => {
+    if (Buffer.byteLength(JSON.stringify(list)) > MAX_BYTES) {
+      throw new ListError('The list is full, so nothing was changed. Ask the user to export it and then delete it in the Grill List panel.')
     }
-    throw new ListError(`${FILE} keeps changing, so nothing was changed. Try again.`)
-  })
-  // The next change waits for this one, whether it worked or not.
-  last = run.catch(() => undefined)
-  return run
+    await storage.set(key, list as unknown as JsonValue)
+  }
+  return {
+    read,
+    /** Saves the list that `change` returns. */
+    change: <T extends { list: List }>(key: string, change: (stored: List | null) => T): Promise<T> =>
+      queued(async () => {
+        const result = change(await read(key))
+        await write(key, result.list)
+        return result
+      }),
+    remove: (key: string): Promise<void> => queued(() => storage.delete(key)),
+    /** Deletes the lists of workspaces that are long gone. Orca does not announce every removal, and
+     *  may miss a workspace for a while, so the first time one is missing only the date is kept. */
+    sweep: (listed: ReadonlySet<string>, now: number): Promise<void> =>
+      queued(async () => {
+        for (const key of (await storage.keys()).filter((name) => name.startsWith('list:'))) {
+          const list = await read(key)
+          if (!list) continue
+          const { missingSince, ...rest } = list
+          if (listed.has(key)) {
+            if (missingSince !== undefined) await write(key, rest)
+          } else if (missingSince === undefined) await write(key, { ...rest, missingSince: now })
+          else if (now - missingSince > KEEP_MS) await storage.delete(key)
+        }
+      })
+  }
 }

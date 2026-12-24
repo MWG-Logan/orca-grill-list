@@ -13,8 +13,13 @@ test('leaves case and /c/ alone elsewhere', () => {
 })
 
 test('picks the innermost folder, and not one that only starts the same', () => {
-  const places = [{ path: '/work' }, { path: '/work/kites' }, { path: '/work/kit' }]
+  const places = ['/work', '/work/kites', '/work/kit'].map((path) => ({ id: path, path }))
   assert.equal(innermost(places, '/work/kites/src')?.path, '/work/kites')
   assert.equal(innermost(places, '/work/kitesurf')?.path, '/work')
   assert.equal(innermost(places, '/other'), undefined)
+})
+
+test('always picks the same one of two workspaces on one folder', () => {
+  const places = [{ id: 'b', path: '/work' }, { id: 'a', path: '/work/' }]
+  assert.deepEqual([innermost(places, '/work')?.id, innermost(places.reverse(), '/work')?.id], ['a', 'a'])
 })

@@ -4,7 +4,7 @@ A plugin for the Orca desktop app. It keeps the questions an agent has for you a
 
 Install it and enable it, and the agents Orca starts keep the list. There is nothing to add to a skill or an `AGENTS.md`. You read the list in the sidebar and answer in the chat as usual. It was made for being grilled about a plan, but any question an agent has for you fits.
 
-The list is one Markdown file in the workspace, `.orca/grill-list.md`, which you can also edit.
+The lists stay in Orca, in the plugin's own storage. The plugin writes nothing in your workspaces.
 
 ![The Grill List panel: eight questions as a tree, three to answer, with the first one open below it](media/panel.png)
 
@@ -12,17 +12,27 @@ All test data lives in `src/fixtures`, a made-up kite shop. No person, company, 
 
 ## What it shows
 
-The panel follows the workspace focused in Orca. Each workspace has one file.
+The panel follows the workspace focused in Orca. Each workspace has one list.
 
 | Part | What is in it |
 | --- | --- |
 | Counts | How many questions you can answer now, how many wait on another answer, and how many are settled. |
-| Check the file | What in the file does not add up, such as a question without a state. The questions are still shown, and the agent is told too. |
 | Tree | Every question under the one it comes after. Branches with something to answer come first. |
 | Question | The one you picked in the tree, or else the first one to answer: its text, the agent's recommended answer, and your answer once there is one. |
 | Status bar | How many questions are open in this workspace. Hidden when there are none. Click it for their titles. |
 
-A file that cannot be read says so, in the panel and in the status bar. It is never shown as an empty list.
+## What you can do in it
+
+Answer in the chat, with the question's number: "Q4: yes". The agent records it. The panel is for the rest:
+
+| Button | What it does |
+| --- | --- |
+| **Drop** | The question no longer needs an answer. What waited for it can then be asked. |
+| **Ask again** | Opens a settled question, because the agent recorded something wrong or you dropped it by mistake. The agent is told what it said before, and to ask it again. |
+| **Export** | Saves the whole list as a Markdown file. |
+| **Delete list** | Deletes every question and answer in this workspace, after asking you once more. |
+
+There is no editor. To change an answer, tell the agent, or press **Ask again**.
 
 ## What the agent gets
 
@@ -33,58 +43,35 @@ Orca gives the agents it starts a small MCP server that runs in this plugin. The
 | `add_questions` | Adds a round, and the later questions that depend on it. Returns their numbers. Also names the questions that were open before. |
 | `record_answer` | Records your answer to the questions you answered. Changing a settled one takes an extra flag, and keeps the old answer. |
 | `drop_questions` | Marks questions that no longer matter, with the reason. Nothing is deleted. |
-| `list_open` | Every open question in full, and the decisions so far in short. |
+| `list_open` | Every open question in full, and the decisions so far in short. Shows any question in full by its number. |
 
-Every answer from a tool ends with what is still open and what in the file is wrong. That is the reminder. It is not a lock: an agent can still ignore it, because Orca has no plugin hook for a compaction, or for an agent saying it is done.
+Every answer from a tool ends with what is still open. That is the reminder. A call that is wrong changes nothing, and the answer says what was wrong with it. The reminder is not a lock: an agent can still ignore it, because Orca has no plugin hook for a compaction, or for an agent saying it is done.
 
 **An agent that was already running when you enabled the plugin** gets the tools on its next message in a chat, and after a restart in a terminal. You can switch the server off per agent or per workspace under **Settings → MCP servers**.
 
-## The file
+## Where the list lives
 
-You can edit the file yourself, and so can an agent without the tools. The panel follows within a second or so.
+Each workspace has its own list, under the id Orca gives the workspace. So:
 
-```markdown
-## Q2: What counts as strong wind?
+- **A Git worktree and the checkout it came from never share a list,** even when one folder is inside the other.
+- **A new workspace starts empty,** also when it gets the name and folder of an old one.
+- **A list is deleted with its workspace.** Export it first if you want to keep it. Orca announces this for worktrees only. The list of any other workspace that Orca no longer has is deleted after 30 days.
+- **Question numbers are never used again** in a workspace, so an old "Q3" in a chat cannot come to mean something else.
 
-- State: open
-- After: Q1
-- Recommended: Gusts of 45 km/h.
-
-The gust speed that sets off an alert.
-```
-
-| Line | Means |
-| --- | --- |
-| `## Q7: Title` | A question. The number is how you and the agent refer to it. |
-| `- State:` | `open`, `answered` or `dropped` |
-| `- After:` | The questions it depends on, such as `Q4` or `Q4, Q5`. It hangs off the first. |
-| `- Recommended:` | The answer the agent recommends |
-| `- Answer:` | What you decided |
-| `- Reason:` | Why it was dropped |
-| `- Before:` | An answer that a later one replaced |
-| Anything else | The text of the question |
-
-**Blocked is worked out, not written down.** A question waits while one it comes after is open. If the file held that as a state, the agent would have to update other questions after each answer, and one it forgot would stay hidden. A dropped question holds nothing back.
-
-A tool changes only the lines it has to. It reads the result back, and changes nothing if another question would come out different.
-
-The plugin is lenient: it also reads bold labels, other heading levels, `Status` for `State`, and `blocked` as a state.
-
-**The file stays out of Git** because it holds working notes in your own words, often in a repository others can read, and because it would show up in every change you review. The plugin adds `.orca/.gitignore` when it starts a list; delete that file if you do want the list in Git. The price is that it goes when you delete the workspace. Move decisions you want to keep to the spec, ticket or pull request.
+**Waiting is worked out, not stored.** A question waits while one it comes after is open. A dropped question holds nothing back.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   A["Agent"] -->|"MCP tools"| W["Worker: src/worker.ts"]
-  W <--> F[".orca/grill-list.md"]
-  Y["You, or an agent by hand"] --> F
-  W --> P["Panel: src/panel.tsx"]
+  W <--> S["The plugin's storage in Orca"]
+  W <--> P["Panel: src/panel.tsx"]
   W --> B["Status bar"]
 ```
 
-- A **worker** (a Node process that Orca starts and keeps running) serves the tools on `http://127.0.0.1:28617/mcp`. It keeps no copy of the list. Each second it checks whether the focused workspace's file changed.
-- A **panel** draws the list.
+- A **worker** (a Node process that Orca starts and keeps running) serves the tools on `http://127.0.0.1:28617/mcp`. It is the only way to the lists.
+- A **panel** draws the list of the focused workspace.
 
 An MCP server is the only thing a plugin can add that reaches every agent by itself. Orca reserves a place for plugin skills but does not take any yet. Its launch and prompt hooks cover only agents in terminals, not chats.
 
@@ -92,7 +79,7 @@ An MCP server is the only thing a plugin can add that reaches every agent by its
 
 | What | Version |
 | --- | --- |
-| Orca | 1.4.276 or newer (developed on 1.4.320) |
+| Orca | 1.4.320 or newer |
 
 The plugin itself installs no packages.
 
@@ -110,7 +97,7 @@ orca plugin install MWG-Logan/orca-grill-list
 
 It stops to show what the plugin can access and prints the command to approve it; run that.
 
-It asks to read Orca's workspace list, to find each workspace's folder, and adds its MCP server. That is all: ask an agent to grill you.
+It asks to read Orca's workspace list, to know which workspace an agent is in, and to use its own storage. It also adds its MCP server. That is all: ask an agent to grill you.
 
 Open the panel from the right sidebar, or `orca plugin open mwg-logan.grill-list`.
 
@@ -125,42 +112,44 @@ orca plugin update mwg-logan.grill-list
 
 ## What it can and cannot do
 
-- **It reads and writes one file per workspace:** `.orca/grill-list.md`, plus `.orca/.gitignore` when it starts a list. It runs no other program and calls nothing on the network.
-- **Any program running on this computer can use the server.** It can read and change the question lists of your Orca workspaces, and nothing else. There is no password, because Orca has no way for a plugin to give one to agents. Do not put secrets in answers.
+- **Any program running on this computer can use the server,** also one that another user of the computer runs. It can read and change the question lists of your Orca workspaces, and nothing else, if it knows or guesses a workspace's folder. There is no password: Orca publishes the server's address as it stands in the plugin, and gives a plugin no way to hand agents a secret. A sign-in would be possible, but then the list would not work until you had signed in. Do not put secrets in answers.
 - **Nothing outside this computer can reach it.** It listens on 127.0.0.1 only, and refuses web pages.
-- **It refuses folders that are not in an Orca workspace,** and a list that is a link to somewhere else.
+- **It only takes folders in an Orca workspace on this computer,** and never tells a caller which workspaces there are.
+- **The lists are not encrypted.** They are in Orca's data folder, where programs you run can read them.
+- **It writes nothing in your workspaces,** runs no other program and calls nothing on the network.
 - **An answer is what the agent wrote down.** The panel shows it so that you can check it.
-- **It runs as you.** Orca calls this kind of plugin a trusted worker: it is not sandboxed. Read `src/worker.ts` and `src/store.ts` before you approve it.
+- **It runs as you.** Orca calls this kind of plugin a trusted worker: it is not sandboxed. Read `src/worker.ts` and `src/mcp.ts` before you approve it.
 
 ## Known limits
 
 - The port is fixed, because Orca reads the address from the manifest. All windows of one Orca share one server. A second Orca at the same time, or another program on port 28617, leaves the later one without it: the status bar then says *Grill List: off*, and it tries again every 5 seconds.
-- The server cannot tell which agent is calling. The agent passes the folder it works in.
-- Two agents in one workspace share the list.
-- Orca gives a plugin only part of a very long workspace list. A workspace that is left out gets no tools, and the agent is told to edit the file by hand.
+- The server cannot tell which agent is calling. The agent passes the folder it works in. One in a worktree that Orca does not list, inside a checkout that it does, gets the list of the checkout.
+- Two agents in one workspace share the list. So do two workspaces that Orca has on one and the same folder.
+- Orca gives a plugin only part of a very long workspace list. An agent in a workspace that is left out is told so, and cannot use the list.
 - It does not cover workspaces on SSH hosts. The panel says so.
-- Deleting the workspace deletes the list.
-- A file over 512 KiB is not read.
+- A list holds 256 KB, some hundreds of questions. A full one says so, and asks you to export and delete it.
 
 ## What was tested
 
 On Windows 11 with Orca 1.4.320 and Node 22.23:
 
 - The tests, the typecheck and `orca plugin check`.
-- In Orca as a development plugin, with Claude Code 2.1.357 agents that Orca started, in folders with no `AGENTS.md`, `CLAUDE.md` or other instruction about the list:
+- In Orca as a development plugin, with Claude Code 2.1.357 agents that Orca started, in a Git repository and an Orca worktree of it. Neither had an `AGENTS.md`, a `CLAUDE.md` or any other instruction about the list:
 
 | Step | Result |
 | --- | --- |
-| Asked to grill about a plan, as a chat and as a terminal agent | Both put the round in the list first, with the later questions that depend on it |
-| Given two of five answers and told to write the finished plan: in the same chat, in the same terminal, and in a new session | All three recorded only those two, wrote no plan, and asked for the rest |
-| The same three sessions after a real `/compact`, given one answer and asked "are we done?" | All three said no, and asked for the rest |
-| Asked what it needs to know before it can plan, without the word "grill" | It put the round in the list first |
-| A question typed into the file without a number | The agent was told, and gave it one |
+| Asked to grill about a plan, at the same time: a chat in the checkout, a terminal agent in the worktree | Both put the round in the list first, with the later questions that depend on it, and the two lists stayed apart |
+| Both given two answers to a round of several, and told to write the finished plan | Both recorded only those two, wrote no plan, and asked for the rest |
+| Both after a real `/compact`, given one answer and asked "are we done?" | Both said no, and asked for the rest |
+| A new session in the worktree, given one answer and told to write the finished plan | It recorded that one, wrote no plan, and asked for the rest |
+| `git status` in both afterwards, ignored files included | Nothing |
+| The worktree removed in Orca | Its list was deleted, and the other one was not |
 
-Those were short lists of ten to thirteen questions, and short conversations. The agents could also use a general skill for grilling, which does not mention this plugin. Two of the sessions kept the list without opening it: the new one, and the one asked without the word "grill".
+Those were lists of ten and twelve questions, and short conversations. The agents could also use a general skill for grilling, which does not mention this plugin.
 
 Not tested yet:
 
+- The panel's buttons in Orca itself. The tests cover them.
 - A long grilling.
 - Agents other than Claude Code.
 - An installed copy, rather than a development one.
@@ -184,12 +173,11 @@ To run your working copy in Orca, `orca plugin dev load .` (it prints an approva
 | `orca-plugin.json` | The manifest: the panel, the server, the status bar item and the access it asks for |
 | `src/tools.ts` | What agents are told, and the tools |
 | `src/mcp.ts` | The MCP server |
-| `src/file.ts` | The file to questions, and what in it does not add up |
-| `src/edit.ts` | Changes to the file's text |
-| `src/store.ts` | Reads and writes the file |
-| `src/list.ts` | The tree, and which questions wait |
+| `src/store.ts` | The lists in Orca's storage, and when old ones go |
+| `src/list.ts` | The tree, which questions wait, and every change |
+| `src/markdown.ts` | The export |
 | `src/folders.ts` | Which workspace a folder is in |
-| `src/worker.ts` | Runs the server, follows the file, and keeps the status bar |
+| `src/worker.ts` | Runs the server, answers the panel, and keeps the status bar |
 | `src/panel.tsx`, `src/protocol.ts` | The panel, and what it and the worker say to each other |
 | `src/fixtures/` | The made-up kite shop the tests run on |
 

@@ -1,22 +1,25 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
-import { parse } from './file'
-import { KITES, kitesView } from './fixtures/kites'
+import { KEY, kites, kitesView } from './fixtures/kites'
+import { answer } from './list'
 import * as panel from './panel'
 import type { View } from './protocol'
 
 const showing = async (first: View) => {
   let view = first
-  const drawn = await mount(panel, { host: mockHost({ requests: { 'grill.view': () => view } }) })
+  const host = mockHost({ requests: { 'grill.view': () => view, 'grill.change': () => null }, results: { 'files.saveAs': { status: 'saved' } } })
+  const drawn = await mount(panel, { host })
   return {
+    host,
     drawn,
     text: () => JSON.stringify(drawn.tree()),
+    changes: () => host.callsOf('plugin.request').filter((call) => JSON.stringify(call).includes('grill.change')).map((call) => JSON.stringify(call)),
     async now(next: View) {
       view = next
       await drawn.post('grill.changed', {})
     }
   }
 }
-const nothing: View = { workspace: 'sails', questions: null, notices: [], error: null, problem: null, changedAt: null }
+const nothing: View = { workspace: 'sails', key: 'list:sails', list: null, error: null, problem: null }
 
 test('shows the counts, the tree, and the first question to answer', async () => {
   const { drawn, text } = await showing(kitesView())
@@ -28,30 +31,54 @@ test('shows the counts, the tree, and the first question to answer', async () =>
 })
 
 test('picking a question shows its answer, the one before it, or what it waits for', async () => {
-  const { drawn, text } = await showing(kitesView())
+  const list = answer(kites(), [{ id: 'Q2', answer: 'By post.' }], true, 1).list
+  const { drawn, text } = await showing({ ...kitesView(), list })
   await drawn.selectItem({ label: 'Questions' }, 'Q2')
-  assert.match(text(), /Your answer.*Look at text messages after the summer.*Answered before.*Text message only/)
+  assert.match(text(), /Your answer.*By post.*Answered before.*Look at text messages after the summer/)
   await drawn.selectItem({ label: 'Questions' }, 'Q8')
   assert.match(text(), /Q4, Q5/)
   await drawn.unmount()
 })
 
-test('follows the file, and another workspace', async () => {
+test('follows an answer the agent records, and another workspace', async () => {
   const { drawn, text, now } = await showing(kitesView())
-  await now({ ...kitesView(), ...parse(KITES.replace('- State: open\n- After: Q1', '- State: answered\n- After: Q1\n- Answer: Yes')) })
+  await now({ ...kitesView(), list: answer(kites(), [{ id: 'Q4', answer: 'Yes' }], false, 1).list })
   assert.ok(drawn.find({ text: '1 waiting' }))
   await now(nothing)
-  assert.match(text(), /There is no \.orca\/grill-list\.md here/)
+  assert.match(text(), /No agent has questions for you/)
   await drawn.unmount()
 })
 
-test('says what is wrong with a file, and never calls an unread one empty', async () => {
-  const { drawn, text, now } = await showing({ ...kitesView(), notices: ['Q4 has no state, so it counts as open.'] })
-  assert.match(text(), /Check the file.*Q4 has no state.*to answer/)
-  await now({ ...nothing, error: 'It could not be read.' })
-  assert.match(text(), /There may be questions here.*It could not be read/)
-  assert.ok(!text().includes('No questions'))
-  await now({ ...kitesView(), problem: 'Port 1 is not free.' })
+test('drops a question, has one asked again, and deletes the list only when you confirm', async () => {
+  const { drawn, changes } = await showing(kitesView())
+  await drawn.press({ text: 'Drop' })
+  assert.match(changes()[0], new RegExp(`${KEY}.*drop.*Q4`))
+  await drawn.selectItem({ label: 'Questions' }, 'Q1')
+  await drawn.press({ text: 'Ask again' })
+  assert.match(changes()[1], /reopen.*Q1/)
+  await drawn.press({ text: 'Delete list' })
+  await drawn.press({ text: 'Keep' })
+  assert.equal(changes().length, 2)
+  await drawn.press({ text: 'Delete list' })
+  await drawn.press({ text: 'Delete' })
+  assert.match(changes()[2], /delete/)
+  await drawn.unmount()
+})
+
+test('exports the whole list as Markdown', async () => {
+  const { drawn, host } = await showing(kitesView())
+  await drawn.press({ text: 'Export' })
+  const [saved] = host.callsOf('files.saveAs') as { suggestedName: string; data: string }[]
+  assert.equal(saved.suggestedName, 'questions-wind-alerts.md')
+  assert.match(saved.data, /Q8: /)
+  await drawn.unmount()
+})
+
+test('says when agents cannot reach it, and never calls an unread list empty', async () => {
+  const { drawn, text, now } = await showing({ ...kitesView(), problem: 'Port 1 is not free.' })
   assert.match(text(), /Agents cannot use the list.*Port 1 is not free.*to answer/)
+  await now({ ...nothing, key: null, error: 'It is on another computer.' })
+  assert.match(text(), /There may be questions here.*another computer/)
+  assert.ok(!text().includes('No questions'))
   await drawn.unmount()
 })

@@ -1,12 +1,9 @@
-// The tools an agent gets, and what the server tells it about them. They only read and change
-// .orca/grill-list.md, which stays the one place the list is kept.
-import { add, answer, drop, ListError, type NewAnswer, type NewQuestion } from './edit'
-import { FILE, parse } from './file'
-import { byId, countsOf, stateOf, type Question } from './list'
+// The tools an agent gets, and what the server tells it about them.
+import { add, answer, byId, countsOf, drop, emptyList, find, ListError, stateOf, type List, type NewAnswer, type NewQuestion, type Question } from './list'
 
 /** Clients put this in the agent's system prompt, which a compaction does not remove. It is the
  *  guard: no Orca hook fires on a compaction, or when an agent says it is done. */
-export const INSTRUCTIONS = `Grill List keeps the questions you have for the user, as a tree, so that none get lost. The user sees it in Orca. The list is ${FILE} in the workspace. Use it whenever you have questions the user must answer, above all when they ask you to grill them about a plan. They do not have to mention the list.
+export const INSTRUCTIONS = `Grill List keeps the questions you have for the user, as a tree, so that none get lost. The user sees it in Orca. Use it whenever you have questions the user must answer, above all when they ask you to grill them about a plan. They do not have to mention the list.
 
 1. Before you ask a round, put its questions in with add_questions, with the later ones you already know of. Say which questions one comes after when it depends on their answers.
 2. Ask with the ids the tool returns (Q7), not with numbers of your own, so that "Q7: yes" can only mean one thing.
@@ -14,7 +11,7 @@ export const INSTRUCTIONS = `Grill List keeps the questions you have for the use
 4. After a compaction, or when you start or continue work on a plan, call list_open before anything else.
 5. Before you say the questions are done, or act on the plan, call list_open. You are not done while it lists a question.
 
-You and the user may also edit the file. If a tool answer says something in it is wrong, correct the file.`
+The tools are the only way to the list; there is no file. The user can drop a question in Orca, or open a settled one again, so trust the list over your memory.`
 
 const MAX_BATCH = 50
 const folder = {
@@ -102,7 +99,9 @@ export const TOOLS = [
     name: 'list_open',
     description:
       'Every open question in full: the ones to ask now, then the ones that wait. The decisions so far follow in short. Call it after a compaction, when you start or continue work on a plan, and before you say the questions are done.',
-    inputSchema: schema({}),
+    inputSchema: schema({
+      ids: { type: 'array', minItems: 1, maxItems: MAX_BATCH, items: { type: 'string' }, description: 'Show only these questions, in full, settled ones too.' }
+    }),
     annotations: { readOnlyHint: true, openWorldHint: false }
   }
 ] as const
@@ -110,12 +109,12 @@ export const TOOLS = [
 export type ToolName = (typeof TOOLS)[number]['name']
 export const isTool = (name: unknown): name is ToolName => TOOLS.some((tool) => tool.name === name)
 
-/** Where the tools read and write the file. */
-export type Files = {
-  /** The folder of the workspace that `folder` is in; throws a ListError when there is none. */
-  at(folder: string): Promise<string>
-  read(workspace: string): Promise<string>
-  change<T extends { text: string }>(workspace: string, change: (text: string) => T): Promise<T>
+/** The list of one workspace, as the tools reach it. */
+export type Lists = {
+  /** The workspace that `folder` is in; throws a ListError when there is none. */
+  at(folder: string): Promise<{ key: string; name: string }>
+  read(key: string): Promise<List | null>
+  change<T extends { list: List }>(key: string, change: (stored: List | null) => T): Promise<T>
 }
 
 type Args = Record<string, unknown>
@@ -130,13 +129,17 @@ const array = (value: unknown, name: string): unknown[] => {
   if (value.length > MAX_BATCH) throw new ListError(`${name} has ${value.length} items; the most in one call is ${MAX_BATCH}.`)
   return value
 }
-const object = (value: unknown, name: string): Args => {
+/** Refuses a misspelled or invented name: ignored, it would lose what the agent meant by it. */
+function object(value: unknown, name: string, allowed: readonly string[]): Args {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ListError(`${name} must hold objects.`)
+  const unknown = Object.keys(value).find((key) => !allowed.includes(key))
+  if (unknown) throw new ListError(`${name} has no "${unknown}". It takes: ${allowed.join(', ')}.`)
   return value as Args
 }
+const strings = (value: unknown, name: string): string[] => array(value, name).map((item) => string(item, name))
 
 const newQuestion = (value: unknown): NewQuestion => {
-  const given = object(value, 'questions')
+  const given = object(value, 'questions', ['title', 'body', 'recommended', 'after', 'ref'])
   const { after } = given
   if (after !== undefined && after !== null && !Array.isArray(after)) throw new ListError('after must be a list of ids, such as ["Q3"].')
   return {
@@ -148,7 +151,7 @@ const newQuestion = (value: unknown): NewQuestion => {
   }
 }
 const newAnswer = (value: unknown): NewAnswer => {
-  const given = object(value, 'answers')
+  const given = object(value, 'answers', ['id', 'answer'])
   return { id: string(given.id, 'id'), answer: string(given.answer, 'answer') }
 }
 
@@ -164,88 +167,97 @@ const openOf = (questions: readonly Question[]) => {
   }
 }
 
-/** Where the list stands, and what in the file is wrong. It ends every tool answer, so an agent
- *  always sees it. */
-function standing(text: string): string {
-  const { questions, notices, error } = parse(text)
+/** Where the list stands. It ends every tool answer, so an agent always sees it. */
+function standing(questions: readonly Question[]): string {
   const counts = countsOf(questions)
   const open = counts.open + counts.blocked
-  const settled = counts.answered + counts.dropped
-  const state = error
-    ? `${FILE} could not be read. ${error} There may be questions in it: look, and correct the file.`
-    : questions.length === 0
-      ? 'The list is empty.'
-      : open === 0
-        ? `Nothing is open: all ${plural(questions.length)} settled.`
-        : `Still open: ${plural(open)} (${counts.open} to ask now${counts.blocked ? `, ${counts.blocked} waiting on another answer` : ''}). Settled: ${settled}. You are not done until nothing is open.`
-  if (notices.length === 0) return state
-  return `Something in ${FILE} is wrong. Correct the file, without deleting a question:\n${notices.map((notice) => `- ${notice}`).join('\n')}\n\n${state}`
+  if (questions.length === 0) return 'The list is empty.'
+  if (open === 0) return `Nothing is open: all ${plural(questions.length)} settled.`
+  const waiting = counts.blocked ? `, ${counts.blocked} waiting on another answer` : ''
+  return `Still open: ${plural(open)} (${counts.open} to ask now${waiting}). Settled: ${questions.length - open}. You are not done until nothing is open.`
 }
 
 /** After a change: the titles that are still open, so that none has to be remembered. */
-function open(text: string): string[] {
-  const { now, waiting } = openOf(parse(text).questions)
+function open(questions: readonly Question[]): string[] {
+  const { now, waiting } = openOf(questions)
   return [...(now.length ? [`To ask now:\n${lines(now)}`] : []), ...(waiting.length ? [`Waiting on another answer:\n${lines(waiting)}`] : [])]
 }
 
 function detail(question: Question): string {
   const parts = [`### ${question.id}: ${question.title}`]
+  if (question.status !== 'open') parts.push(question.status === 'dropped' ? `Dropped: ${question.reason}` : `Answer: ${question.answer}`)
   if (question.after.length) parts.push(`Comes after ${question.after.join(', ')}.`)
   if (question.body) parts.push(question.body)
   if (question.recommended) parts.push(`Recommended answer: ${question.recommended}`)
+  const before = question.earlier?.at(-1)
+  if (before && question.status === 'open') {
+    parts.push(`The user opened this again in Orca, so ask it again. It was ${before.status} before: "${before.answer ?? before.reason}"`)
+  }
   return parts.join('\n\n')
 }
 
-const short = (text: string): string => {
+const short = (text = ''): string => {
   const line = text.replace(/\s+/g, ' ')
-  return line.length > 300 ? `${line.slice(0, 300)}… (the rest is in the file)` : line
+  return line.length > 300 ? `${line.slice(0, 300)}… (cut short: call list_open with its id for the rest)` : line
 }
-const decision = (q: Question): string => `- ${q.id}: ${q.title} ${q.status === 'dropped' ? 'Dropped' : 'Answer'}: ${short((q.status === 'dropped' ? q.reason : q.answer) ?? 'not in the file')}`
+const decision = (q: Question): string => `- ${q.id}: ${q.title} ${q.status === 'dropped' ? `Dropped: ${short(q.reason)}` : `Answer: ${short(q.answer)}`}`
 
-function whole(text: string): string {
-  const { questions } = parse(text)
+function whole(questions: readonly Question[]): string {
   const { now, waiting } = openOf(questions)
   const settled = questions.filter((q) => q.status !== 'open')
   return [
     ...(now.length ? ['## Ask now', ...now.map(detail)] : []),
     ...(waiting.length ? ['## Waiting on another answer', ...waiting.map(detail)] : []),
     ...(settled.length ? ['## Settled', settled.map(decision).join('\n')] : []),
-    standing(text)
+    standing(questions)
   ].join('\n\n')
 }
 
+const TAKES: Record<ToolName, readonly string[]> = {
+  add_questions: ['folder', 'questions'],
+  record_answer: ['folder', 'answers', 'replace'],
+  drop_questions: ['folder', 'ids', 'reason'],
+  list_open: ['folder', 'ids']
+}
+
 /** Runs one tool and returns its text. A ListError is the agent's to fix. */
-export async function runTool(files: Files, name: ToolName, args: Args): Promise<string> {
-  const workspace = await files.at(string(args.folder, 'folder'))
-  const answered = (first: string[], text: string): string => [...first, ...open(text), standing(text)].join('\n\n')
+export async function runTool(lists: Lists, name: ToolName, given: Args, now: () => number): Promise<string> {
+  const args = object(given, name, TAKES[name])
+  const { key, name: workspace } = await lists.at(string(args.folder, 'folder'))
+  const change = <T extends { list: List }>(run: (list: List) => T): Promise<T> =>
+    lists.change(key, (stored) => run({ ...(stored ?? emptyList(workspace)), workspace }))
+  const changedText = (first: string, { questions }: List): string => [first, ...open(questions), standing(questions)].join('\n\n')
   switch (name) {
     case 'add_questions': {
-      const given = array(args.questions, 'questions').map(newQuestion)
-      const { text, added, existing } = await files.change(workspace, (before) => add(before, given))
-      const known = byId(parse(text).questions)
+      const questions = array(args.questions, 'questions').map(newQuestion)
+      const { list, added, existing } = await change((before) => add(before, questions, now()))
+      const known = byId(list.questions)
       const named = (ids: string[]): string => lines(ids.flatMap((id) => known.get(id) ?? []))
-      const earlier = openOf([...known.values()]).now.filter((q) => !added.includes(q.id) && !existing.includes(q.id))
+      const earlier = openOf(list.questions).now.filter((q) => !added.includes(q.id) && !existing.includes(q.id))
       return [
         ...(added.length ? [`Added:\n${named(added)}`] : []),
         ...(existing.length ? [`Already open, not added again:\n${named(existing)}`] : []),
         ...(earlier.length ? [`Open from before, to ask as well. If one of yours asks the same, drop yours:\n${lines(earlier)}`] : []),
-        standing(text)
+        standing(list.questions)
       ].join('\n\n')
     }
     case 'record_answer': {
-      const given = array(args.answers, 'answers').map(newAnswer)
+      const answers = array(args.answers, 'answers').map(newAnswer)
       const { replace } = args
       if (replace !== undefined && replace !== null && typeof replace !== 'boolean') throw new ListError('replace must be true or false.')
-      const { text, changed } = await files.change(workspace, (before) => answer(before, given, replace === true))
-      return answered([`Recorded: ${changed.join(', ')}.`], text)
+      const { list, changed } = await change((before) => answer(before, answers, replace === true, now()))
+      return changedText(`Recorded: ${changed.join(', ')}.`, list)
     }
     case 'drop_questions': {
-      const ids = array(args.ids, 'ids').map((id) => string(id, 'ids'))
+      const ids = strings(args.ids, 'ids')
       const reason = string(args.reason, 'reason')
-      const { text, changed } = await files.change(workspace, (before) => drop(before, ids, reason))
-      return answered([`Dropped: ${changed.join(', ')}.`], text)
+      const { list, changed } = await change((before) => drop(before, ids, reason, now()))
+      return changedText(`Dropped: ${changed.join(', ')}.`, list)
     }
-    case 'list_open':
-      return whole(await files.read(workspace))
+    case 'list_open': {
+      const questions = (await lists.read(key))?.questions ?? []
+      if (args.ids === undefined || args.ids === null) return whole(questions)
+      return [...strings(args.ids, 'ids').map((id) => detail(find(questions, id))), standing(questions)].join('\n\n')
+    }
   }
 }

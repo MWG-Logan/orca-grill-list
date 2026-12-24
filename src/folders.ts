@@ -14,12 +14,13 @@ export function normalize(folder: string, windows = process.platform === 'win32'
 
 const holds = (outer: string, inner: string): boolean => inner === outer || inner.startsWith(outer.endsWith('/') ? outer : `${outer}/`)
 
-/** The innermost of `places` that is `folder` or holds it. */
-export function innermost<T extends { path: string }>(places: readonly T[], folder: string): T | undefined {
+/** The innermost of `places` that is `folder` or holds it. Orca can have two workspaces on one
+ *  folder, and an agent cannot say which it is in, so those two share the first one's list. */
+export function innermost<T extends { id: string; path: string }>(places: readonly T[], folder: string): T | undefined {
   const inner = normalize(folder)
   return places
     .filter((place) => place.path && holds(normalize(place.path), inner))
-    .sort((a, b) => normalize(b.path).length - normalize(a.path).length)[0]
+    .sort((a, b) => normalize(b.path).length - normalize(a.path).length || (a.id < b.id ? -1 : 1))[0]
 }
 
 /** On this computer: another host's folder can have the same path. */

@@ -3,10 +3,10 @@
   "id": "grill-list",
   "name": "Grill List",
   "version": "0.1.0",
-  "description": "Shows the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. Agents that Orca starts get the tools for it, with nothing to set up. The questions are kept in one Markdown file in the workspace; the panel and the status bar show what is still open.",
+  "description": "Shows the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. Agents that Orca starts get the tools for it, with nothing to set up. The lists stay in Orca, and nothing is written in your workspaces; the panel and the status bar show what is still open.",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.276"
+    "orca": ">=1.4.320"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -33,6 +33,9 @@
     "events": [
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.removed"
       }
     ],
     "mcpServers": [
@@ -54,6 +57,9 @@
   "capabilities": [
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
     }
   ]
 }

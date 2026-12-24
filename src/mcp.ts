@@ -1,7 +1,7 @@
 // The MCP server the worker runs: Streamable HTTP on this computer only, with plain JSON answers
 // and no sessions, so a worker restart costs an agent nothing.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { ListError } from './edit'
+import { ListError } from './list'
 import { INSTRUCTIONS, isTool, TOOLS, type ToolName } from './tools'
 
 export const HOST = '127.0.0.1'

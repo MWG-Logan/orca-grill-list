@@ -1,106 +1,76 @@
-// Serves the questions in .orca/grill-list.md to agents over MCP, and shows the focused workspace's
-// in the panel and the status bar.
-import { unwatchFile, watchFile } from 'node:fs'
+// Keeps the lists in the plugin's storage, serves them to agents over MCP, and shows the focused
+// workspace's in the panel and the status bar.
 import type { Server } from 'node:http'
-import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { ListError } from './edit'
-import { FILE, parse } from './file'
 import { innermost, isLocal } from './folders'
-import { byId, countsOf, stateOf } from './list'
+import { byId, cleared, countsOf, drop, emptyList, ListError, reopen, stateOf, type List } from './list'
 import { HOST, mcpServer, PORT } from './mcp'
 import type { View } from './protocol'
-import { changeList, readList } from './store'
-import { runTool, type Files } from './tools'
-
-type Workspace = { path: string; hostId: string | null }
-type Read = Omit<View, 'workspace' | 'problem'>
+import { keyOf, storeOf } from './store'
+import { runTool, type Lists } from './tools'
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
-const unread = (error: string): Read => ({ questions: null, notices: [], error, changedAt: null })
-
-async function readView(path: string): Promise<Read> {
-  try {
-    const file = await readList(path)
-    // No agent has asked anything here.
-    if (!file) return { questions: null, notices: [], error: null, changedAt: null }
-    const { questions, notices, error } = parse(file.text)
-    if (error) return unread(`${FILE} could not be read. ${error}`)
-    return { questions, notices, error: null, changedAt: file.changedAt }
-  } catch (error) {
-    return unread(error instanceof ListError ? error.message : `${FILE} could not be read. ${errorText(error)}`)
-  }
-}
 
 /** What the palette command and a click on the status bar item answer. */
-function summary({ workspace, questions, error, problem }: View): string {
+function summary({ workspace, list, error, problem }: View): string {
   if (problem) return problem
   if (!workspace) return 'No workspace is focused.'
   if (error) return error
-  const known = byId(questions ?? [])
-  const now = [...known.values()].filter((question) => stateOf(question, known) === 'open')
+  const questions = list?.questions ?? []
+  const known = byId(questions)
+  const now = questions.filter((question) => stateOf(question, known) === 'open')
   if (now.length === 0) return `No open questions in ${workspace}.`
-  const { blocked } = countsOf(questions ?? [])
+  const { blocked } = countsOf(questions)
   return `${workspace}: ${now.map((q) => `${q.id} ${q.title}`).join('; ')}${blocked ? `; and ${blocked} waiting` : ''}`
 }
 
 let stop: () => Promise<void> = async () => {}
 
-export function createActivate(deps: { pollMs: number; port: number; retryMs: number }) {
+export function createActivate(deps: { port: number; retryMs: number; now: () => number }) {
   return function activate(orca: OrcaWorkerApi): void {
     /** Why agents cannot reach the list. */
     let problem: string | null = null
-    /** Workspaces by id, so that a focus change seldom needs Orca's whole list. */
-    const known = new Map<string, Workspace>()
+    const store = storeOf(orca)
 
-    async function focused(id: string | undefined): Promise<Workspace | undefined> {
-      if (id && !known.has(id)) {
-        const { workspaces } = await orca.host.call('workspace.list')
-        known.clear()
-        for (const workspace of workspaces) known.set(workspace.id, workspace)
-      }
-      return id ? known.get(id) : undefined
+    /** By workspace id, so that a focus change seldom needs Orca's whole workspace list. */
+    const places = new Map<string, Pick<View, 'key' | 'error'>>()
+
+    async function placeOf(id = ''): Promise<Pick<View, 'key' | 'error'>> {
+      const known = places.get(id)
+      if (known) return known
+      const { workspaces } = await orca.host.call('workspace.list')
+      const focused = workspaces.find((workspace) => workspace.id === id)
+      // Saying "no questions" would be a guess in these two cases.
+      if (!focused) return { key: null, error: 'Orca did not say which workspace this is, so its questions cannot be shown.' }
+      const place = isLocal(focused)
+        ? // By folder, as for an agent, so that both always mean the same list.
+          { key: keyOf(innermost(workspaces.filter(isLocal), focused.path)!.id), error: null }
+        : { key: null, error: 'Grill List only covers workspaces on this computer.' }
+      places.set(id, place)
+      return place
     }
 
     async function view(): Promise<View> {
       const context = await orca.host.call('workspace.readContext')
-      if (!context) return { workspace: null, problem, questions: null, notices: [], error: null, changedAt: null }
-      const workspace = await focused(context.workspaceId)
-      // Saying "no questions" would be a guess in the first two cases.
-      const read = !workspace
-        ? unread('Orca did not say which folder this workspace is in, so its questions cannot be shown.')
-        : !isLocal(workspace)
-          ? unread('Grill List only covers workspaces on this computer.')
-          : await readView(follow(workspace.path))
-      return { workspace: context.displayName, problem, ...read }
-    }
-
-    // Asks for the file's date on a timer. A real watch would need the .orca folder to exist, and on
-    // Windows would hold on to it while you delete the workspace.
-    let watched: string | null = null
-    function follow(workspace: string): string {
-      const path = join(workspace, FILE)
-      if (path === watched) return workspace
-      if (watched) unwatchFile(watched, changed)
-      watched = path
-      watchFile(path, { interval: deps.pollMs, persistent: false }, changed)
-      return workspace
+      if (!context) return { workspace: null, key: null, list: null, error: null, problem }
+      const { key, error } = await placeOf(context.workspaceId)
+      return { workspace: context.displayName, key, list: key ? await store.read(key) : null, error, problem }
     }
 
     let draws = 0
     async function draw(): Promise<void> {
       const mine = (draws += 1)
       const now = await view()
-      // Focus moved or the file changed while this one was read: the newer draw is the right one.
+      // Focus moved or the list changed while this one was read: the newer draw is the right one.
       if (mine !== draws) return
-      const counts = countsOf(now.questions ?? [])
+      const counts = countsOf(now.list?.questions ?? [])
       const open = counts.open + counts.blocked
       await orca.host.call('statusBar.update', {
         id: 'open',
-        text: problem ? 'Grill List: off' : now.error ? 'Questions: unread' : `${open} open`,
-        tone: problem || now.error ? 'warning' : counts.open ? 'accent' : 'neutral',
-        tooltip: (problem ?? now.error ?? `Grill List: ${counts.open} to answer, ${counts.blocked} waiting on another answer`).slice(0, 256),
-        visible: problem !== null || now.error !== null || open > 0
+        text: problem ? 'Grill List: off' : `${open} open`,
+        tone: problem ? 'warning' : counts.open ? 'accent' : 'neutral',
+        tooltip: problem ?? `Grill List: ${counts.open} to answer, ${counts.blocked} waiting on another answer`,
+        visible: problem !== null || open > 0
       })
     }
 
@@ -109,31 +79,54 @@ export function createActivate(deps: { pollMs: number; port: number; retryMs: nu
       draw().catch((error) => orca.log(`Status bar: ${errorText(error)}`))
     }
 
-    const files: Files = {
+    const lists: Lists = {
       async at(folder) {
         const { workspaces, truncated } = await orca.host.call('workspace.list')
         const workspace = innermost(workspaces.filter(isLocal), folder)
-        if (!workspace) {
-          throw new ListError(
-            truncated
-              ? `Orca has too many workspaces to list them all, and "${folder}" is in none of those it gave. Keep the list in ${FILE} by hand.`
-              : `No Orca workspace on this computer holds "${folder}". Pass the absolute path of your working directory.`
-          )
-        }
-        return workspace.path
+        if (workspace) return { key: keyOf(workspace.id), name: workspace.name }
+        throw new ListError(
+          truncated
+            ? `Orca has too many workspaces to list them all, and "${folder}" is in none of those it gave. Tell the user; keep the open questions in your answers.`
+            : `No Orca workspace on this computer holds "${folder}". Pass the absolute path of your working directory.`
+        )
       },
-      read: async (workspace) => (await readList(workspace))?.text ?? '',
-      async change(workspace, change) {
-        const result = await changeList(workspace, change)
-        changed()
-        return result
-      }
+      read: store.read,
+      change: (key, change) => changing(store.change(key, change))
     }
+    async function changing<T>(work: Promise<T>): Promise<T> {
+      const result = await work
+      changed()
+      return result
+    }
+
+    orca.panels.handle('grill.view', view)
+    // By key, not "the focused one": focus may have moved since the panel was drawn.
+    orca.panels.handle('grill.change', async ({ key, action, id }) => {
+      const edit = (list: List): { list: List } => {
+        if (action === 'delete') return { list: cleared(list) }
+        return action === 'drop' ? drop(list, [id ?? ''], 'The user dropped it in Orca.', deps.now()) : reopen(list, id ?? '', deps.now())
+      }
+      await changing(store.change(key, (list) => edit(list ?? emptyList(''))))
+      return null
+    })
+    orca.commands.register('grillList.summary', async () => summary(await view()))
+    // Orca sends the current workspace as soon as this subscribes, which draws the first time.
+    orca.events.on('workspace.changed', changed)
+    orca.events.on('workspace.removed', ({ workspaceListId, workspaceId }) => {
+      places.clear()
+      return changing(store.remove(keyOf(workspaceListId ?? workspaceId)))
+    })
+
+    async function sweep(): Promise<void> {
+      const { workspaces, truncated } = await orca.host.call('workspace.list')
+      if (!truncated) await store.sweep(new Set(workspaces.map(({ id }) => keyOf(id))), deps.now())
+    }
+    sweep().catch((error) => orca.log(`Old lists: ${errorText(error)}`))
 
     let server: Server | null = null
     let retry: NodeJS.Timeout | undefined
     function listen(): void {
-      const next = mcpServer((name, args) => runTool(files, name, args))
+      const next = mcpServer((name, args) => runTool(lists, name, args, deps.now))
       server = next
       next.once('error', (error) => {
         // Another program has the port, or this plugin's last worker is still letting go of it.
@@ -155,8 +148,6 @@ export function createActivate(deps: { pollMs: number; port: number; retryMs: nu
     listen()
 
     stop = async () => {
-      if (watched) unwatchFile(watched, changed)
-      watched = null
       clearTimeout(retry)
       const closing = server
       if (!closing?.listening) return
@@ -166,14 +157,9 @@ export function createActivate(deps: { pollMs: number; port: number; retryMs: nu
         closing.closeAllConnections()
       })
     }
-
-    orca.panels.handle('grill.view', view)
-    orca.commands.register('grillList.summary', async () => summary(await view()))
-    // Orca sends the current workspace as soon as this subscribes, which draws the first time.
-    orca.events.on('workspace.changed', changed)
   }
 }
 
-export default createActivate({ pollMs: 1_000, port: PORT, retryMs: 5_000 })
+export default createActivate({ port: PORT, retryMs: 5_000, now: Date.now })
 
 export const deactivate = (): Promise<void> => stop()
