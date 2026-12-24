@@ -2,9 +2,20 @@
   "manifestVersion": 2,
   "id": "grill-list",
   "name": "Grill List",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shows the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. Agents that Orca starts get the tools for it, with nothing to set up. The lists stay in Orca, and nothing is written in your workspaces; the panel and the status bar show what is still open.",
   "license": "MIT",
+  "cover": {
+    "path": "media/cover.png",
+    "alt": "The Grill List panel showing eight questions as a tree with the first one to answer open below it, beside the status bar item counting the open ones"
+  },
+  "screenshots": [
+    {
+      "path": "media/screenshot-questions.png",
+      "caption": "Every question under the one it comes after, with the agent's recommendation. Answer in the chat; the agent records it.",
+      "alt": "A list of eight questions about wind alerts at a kite shop: three to answer, two waiting and three settled, with question 4 open below"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.320"
   },
