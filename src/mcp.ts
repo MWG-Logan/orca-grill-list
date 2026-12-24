@@ -9,7 +9,7 @@ export const HOST = '127.0.0.1'
  *  handing out ports of its own. */
 export const PORT = 28617
 /** The plugin's version, as agents see it. A test holds both to the manifest. */
-export const VERSION = '0.1.0'
+export const VERSION = '0.1.1'
 
 /** The versions with an `initialize` handshake. A client that tries a newer one first gets
  *  "method not found" for its probe and falls back to these. */
