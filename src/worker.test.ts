@@ -26,7 +26,7 @@ const freePort = (): Promise<number> =>
     })
   })
 
-async function rig(options: { storage?: Record<string, unknown>; results?: Record<string, unknown>; port?: number; now?: number } = {}) {
+async function rig(options: { storage?: Record<string, unknown>; results?: Record<string, unknown>; port?: number; now?: number; sweepMs?: number } = {}) {
   const port = options.port ?? (await freePort())
   const host = mockHost({
     storage: options.storage as never,
@@ -37,7 +37,7 @@ async function rig(options: { storage?: Record<string, unknown>; results?: Recor
       ...options.results
     }
   })
-  const worker = await mountWorker({ default: createActivate({ port, retryMs: 20, now: () => options.now ?? 1_000 }), deactivate }, { host })
+  const worker = await mountWorker({ default: createActivate({ port, retryMs: 20, sweepMs: options.sweepMs ?? DAY, now: () => options.now ?? 1_000 }), deactivate }, { host })
   const until = async (done: () => boolean) => {
     for (let i = 0; i < 200 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
     assert.ok(done(), 'timed out')
@@ -236,4 +236,19 @@ test('says when the port is taken, and recovers when it is free', async () => {
   await new Promise((resolve) => other.close(resolve))
   await r.listening()
   assert.equal((await r.view()).problem, null)
+})
+
+test('a workspace that Orca missed once does not lose its list', async () => {
+  const missed = { 'workspace.list': { workspaces: [NESTED], truncated: false } }
+  let r = await rig({ storage: { [KEY]: kites() }, results: missed, sweepMs: 20 })
+  await r.until(() => r.stored()[KEY].missingSince !== undefined)
+  r.host.respond('workspace.list', { workspaces: [WORKSPACE, NESTED], truncated: false })
+  await r.until(() => r.stored()[KEY].missingSince === undefined)
+  await deactivate()
+  // Used since, so no longer missing, without waiting for the next look.
+  r = await rig({ storage: { [KEY]: kites(), [keyOf(NESTED.id)]: { ...kites(), missingSince: 1 } }, results: { 'workspace.list': { workspaces: [FAR], truncated: false } }, now: 40 * DAY })
+  assert.equal((await r.call('list_open')).isError, true)
+  assert.equal(Object.keys(r.stored()).length, 2)
+  await r.worker.request('grill.change', { key: keyOf(NESTED.id), action: 'drop', id: 'Q4' })
+  assert.equal(r.stored()[keyOf(NESTED.id)].missingSince, undefined)
 })

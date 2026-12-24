@@ -26,7 +26,7 @@ function summary({ workspace, list, error, problem }: View): string {
 
 let stop: () => Promise<void> = async () => {}
 
-export function createActivate(deps: { port: number; retryMs: number; now: () => number }) {
+export function createActivate(deps: { port: number; retryMs: number; sweepMs: number; now: () => number }) {
   return function activate(orca: OrcaWorkerApi): void {
     /** Why agents cannot reach the list. */
     let problem: string | null = null
@@ -119,9 +119,14 @@ export function createActivate(deps: { port: number; retryMs: number; now: () =>
 
     async function sweep(): Promise<void> {
       const { workspaces, truncated } = await orca.host.call('workspace.list')
-      if (!truncated) await store.sweep(new Set(workspaces.map(({ id }) => keyOf(id))), deps.now())
+      // No workspace at all more likely means that Orca is still starting.
+      if (!truncated && workspaces.some(isLocal)) await store.sweep(new Set(workspaces.map(({ id }) => keyOf(id))), deps.now())
     }
-    sweep().catch((error) => orca.log(`Old lists: ${errorText(error)}`))
+    const sweeping = (): void => void sweep().catch((error) => orca.log(`Old lists: ${errorText(error)}`))
+    sweeping()
+    // Again and again, so that one incomplete answer from Orca is soon put right.
+    const sweeper = setInterval(sweeping, deps.sweepMs)
+    sweeper.unref()
 
     let server: Server | null = null
     let retry: NodeJS.Timeout | undefined
@@ -148,6 +153,7 @@ export function createActivate(deps: { port: number; retryMs: number; now: () =>
     listen()
 
     stop = async () => {
+      clearInterval(sweeper)
       clearTimeout(retry)
       const closing = server
       if (!closing?.listening) return
@@ -160,6 +166,6 @@ export function createActivate(deps: { port: number; retryMs: number; now: () =>
   }
 }
 
-export default createActivate({ port: PORT, retryMs: 5_000, now: Date.now })
+export default createActivate({ port: PORT, retryMs: 5_000, sweepMs: 3_600_000, now: Date.now })
 
 export const deactivate = (): Promise<void> => stop()

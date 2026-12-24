@@ -32,11 +32,12 @@ export function storeOf({ storage }: Pick<OrcaWorkerApi, 'storage'>) {
   }
   return {
     read,
-    /** Saves the list that `change` returns. */
+    /** Saves the list that `change` returns. A list in use is not missing, whatever a sweep thought. */
     change: <T extends { list: List }>(key: string, change: (stored: List | null) => T): Promise<T> =>
       queued(async () => {
         const result = change(await read(key))
-        await write(key, result.list)
+        const { missingSince: _missing, ...list } = result.list
+        await write(key, list)
         return result
       }),
     remove: (key: string): Promise<void> => queued(() => storage.delete(key)),
