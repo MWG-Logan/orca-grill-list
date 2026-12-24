@@ -3,10 +3,10 @@
   "id": "grill-list",
   "name": "Grill List",
   "version": "0.1.0",
-  "description": "Keeps the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. Agents write to it with MCP tools; the panel shows you what is still open in the focused workspace.",
+  "description": "Shows the questions an agent has for you as a tree, so none get lost when you answer only some, when the conversation is compacted, or when a new session starts. The agent keeps them in one Markdown file in the workspace; the panel and the status bar show what is still open.",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.276"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -35,12 +35,6 @@
         "on": "workspace.changed"
       }
     ],
-    "mcpServers": [
-      {
-        "name": "grill-list",
-        "url": "http://127.0.0.1:28617/mcp"
-      }
-    ],
     "statusBarItems": [
       {
         "id": "open",
@@ -54,9 +48,6 @@
   "capabilities": [
     {
       "kind": "workspace:read"
-    },
-    {
-      "kind": "storage:own"
     }
   ]
 }

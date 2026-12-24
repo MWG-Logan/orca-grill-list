@@ -3,12 +3,11 @@
 import {
   atom,
   Badge,
-  Button,
   Callout,
   Card,
+  Code,
   derived,
   EmptyState,
-  files,
   Heading,
   Markdown,
   plugin,
@@ -26,8 +25,8 @@ import {
   type Tone,
   type TreeItem
 } from 'orca'
-import { countsOf, treeOf, type List, type Node, type State } from './list'
-import { toMarkdown } from './markdown'
+import { FILE } from './file'
+import { countsOf, treeOf, type Node, type Question, type State } from './list'
 import type { View } from './protocol'
 
 const view = atom<View | null>(null)
@@ -67,10 +66,7 @@ export function setup(ctx: PanelContext): void {
   void load()
 }
 
-const nodes = derived<Node[]>(() => {
-  const list = read(view)?.list
-  return list ? treeOf(list) : []
-})
+const nodes = derived<Node[]>(() => treeOf(read(view)?.questions ?? []))
 const flat = (from: readonly Node[]): Node[] => from.flatMap((node) => [node, ...flat(node.children)])
 
 const itemOf = ({ question, state, children }: Node): TreeItem => ({
@@ -79,11 +75,6 @@ const itemOf = ({ question, state, children }: Node): TreeItem => ({
   icon: LOOK[state].icon,
   ...(children.length ? { children: children.map(itemOf) } : {})
 })
-
-async function save(list: List): Promise<void> {
-  const name = list.workspace.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/g, '')
-  await files.saveAs({ suggestedName: `questions-${name || 'workspace'}.md`, mimeType: 'text/markdown', data: toMarkdown(list) })
-}
 
 function Labelled({ label, text }: { label: string; text: string }) {
   return (
@@ -106,39 +97,31 @@ function Detail({ node }: { node: Node }) {
           <Badge tone={LOOK[state].tone}>{LOOK[state].label}</Badge>
           {state === 'blocked' && (
             <Text muted size="xs">
-              after {question.parent}
+              after {question.after.join(', ')}
             </Text>
           )}
-          <Text muted size="xs">
-            <RelativeTime at={settled ? question.updatedAt : question.createdAt} />
-          </Text>
         </Row>
         {question.answer && <Labelled label="Your answer" text={question.answer} />}
         {question.reason && <Labelled label="Dropped because" text={question.reason} />}
         {question.body && (settled ? <Labelled label="Question" text={question.body} /> : <Markdown content={question.body} />)}
         {question.recommended && <Labelled label="Recommended" text={question.recommended} />}
-        {(question.earlier ?? []).map((earlier) => (
-          <Labelled label={`Before: ${LOOK[earlier.status].label.toLowerCase()}`} text={earlier.answer ?? earlier.reason ?? 'No reason given.'} />
+        {question.before.map((before) => (
+          <Labelled label="Answered before" text={before} />
         ))}
       </Stack>
     </Card>
   )
 }
 
-function Questions({ workspace, list }: { workspace: string; list: List }) {
-  const counts = countsOf(list)
+function Questions({ questions, changedAt }: { questions: readonly Question[]; changedAt: number | null }) {
+  const counts = countsOf(questions)
   const tree = read(nodes)
   const all = flat(tree)
-  const current = all.find((node) => node.question.id === read(picked)) ?? all.find((node) => node.state === 'open') ?? all[0]
+  const first = all.find((node) => node.state === 'open')
+  const current = all.find((node) => node.question.id === read(picked)) ?? first ?? all[0]
   const settled = counts.answered + counts.dropped
   return (
     <Stack gap="md">
-      <Row justify="between" gap="sm">
-        <Heading level={2}>{workspace}</Heading>
-        <Button size="xs" variant="ghost" icon="download" tooltip="Save the whole list as a Markdown file" onPress={() => save(list)}>
-          Export
-        </Button>
-      </Row>
       <Row gap="xs" wrap>
         <Badge tone={counts.open ? 'accent' : 'neutral'}>{counts.open} to answer</Badge>
         <Badge>{counts.blocked} waiting</Badge>
@@ -154,11 +137,12 @@ function Questions({ workspace, list }: { workspace: string; list: List }) {
         onToggle={({ key, expanded }) => update(closed, (ids) => (expanded ? ids.filter((id) => id !== key) : [...ids, key]))}
       />
       {current && <Detail node={current} />}
-      {counts.open > 0 && (
-        <Text muted size="xs">
-          Answer in the chat with the question's number, such as "{all.find((node) => node.state === 'open')?.question.id}: yes".
-        </Text>
-      )}
+      <Text muted size="xs">
+        {first ? `Answer in the chat with the question's number, such as "${first.question.id}: yes". ` : ''}
+        <Code>{FILE}</Code>
+        {changedAt !== null && ' changed '}
+        {changedAt !== null && <RelativeTime at={changedAt} />}
+      </Text>
     </Stack>
   )
 }
@@ -173,15 +157,31 @@ export default function Panel() {
           {error}
         </Callout>
       )}
-      {now?.problem && <Callout tone="warning">{now.problem}</Callout>}
+      {now?.workspace && <Heading level={2}>{now.workspace}</Heading>}
+      {now?.error && (
+        <Callout tone="danger" title="There may be questions here">
+          {now.error}
+        </Callout>
+      )}
+      {now && now.notices.length > 0 && (
+        <Callout tone="warning" title="Check the file">
+          <Stack gap="xs">
+            {now.notices.map((notice) => (
+              <Text size="sm">{notice}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      )}
       {!now ? (
         !error && <Skeleton lines={4} label="Loading the list" />
       ) : now.workspace === null ? (
         <EmptyState icon="flag" title="No workspace" description="Focus a workspace to see its questions." />
-      ) : now.list?.questions.length ? (
-        <Questions workspace={now.workspace} list={now.list} />
+      ) : now.questions?.length ? (
+        <Questions questions={now.questions} changedAt={now.changedAt} />
       ) : (
-        !now.problem && <EmptyState icon="flag" title="No questions" description={`No agent has questions for you in ${now.workspace}.`} />
+        !now.error && (
+          <EmptyState icon="flag" title="No questions" description={now.questions ? `${FILE} has no questions yet.` : `There is no ${FILE} here.`} />
+        )
       )}
     </Stack>
   )

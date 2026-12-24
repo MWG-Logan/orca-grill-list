@@ -1,61 +1,55 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
-import { kites } from './fixtures/kites'
-import { answer } from './list'
+import { parse } from './file'
+import { KITES, kitesView } from './fixtures/kites'
 import * as panel from './panel'
 import type { View } from './protocol'
 
 const showing = async (first: View) => {
   let view = first
-  const host = mockHost({ requests: { 'grill.view': () => view }, results: { 'files.saveAs': { status: 'saved' } } })
-  const drawn = await mount(panel, { host })
+  const drawn = await mount(panel, { host: mockHost({ requests: { 'grill.view': () => view } }) })
   return {
-    host,
     drawn,
+    text: () => JSON.stringify(drawn.tree()),
     async now(next: View) {
       view = next
       await drawn.post('grill.changed', {})
     }
   }
 }
-const kitesView = (): View => ({ workspace: 'wind-alerts', list: kites(), problem: null })
+const nothing: View = { workspace: 'sails', questions: null, notices: [], error: null, changedAt: null }
 
 test('shows the counts, the tree, and the first question to answer', async () => {
-  const { drawn } = await showing(kitesView())
-  for (const text of ['3 to answer', '2 waiting', '3 settled']) assert.ok(drawn.find({ text }), text)
-  assert.deepEqual([...drawn.expandedOf({ label: 'Questions' })].sort().slice(0, 2), ['Q1', 'Q2'])
+  const { drawn, text } = await showing(kitesView())
+  for (const count of ['3 to answer', '2 waiting', '3 settled']) assert.ok(drawn.find({ text: count }), count)
   assert.equal(drawn.valueOf({ label: 'Questions' }) as unknown as string, 'Q4')
-  assert.match(JSON.stringify(drawn.tree()), /Gusts of 45 km\/h/)
+  assert.match(text(), /Gusts of 45 km\/h/)
   assert.deepEqual([drawn.errors, drawn.warnings, drawn.refusals], [[], [], []])
   await drawn.unmount()
 })
 
-test('picking a settled question shows its answer', async () => {
-  const { drawn } = await showing(kitesView())
+test('picking a question shows its answer, the one before it, or what it waits for', async () => {
+  const { drawn, text } = await showing(kitesView())
   await drawn.selectItem({ label: 'Questions' }, 'Q2')
-  assert.match(JSON.stringify(drawn.tree()), /Your answer.*Look at text messages after the summer/)
+  assert.match(text(), /Your answer.*Look at text messages after the summer.*Answered before.*Text message only/)
+  await drawn.selectItem({ label: 'Questions' }, 'Q8')
+  assert.match(text(), /Q4, Q5/)
   await drawn.unmount()
 })
 
-test('follows an answer the agent records, and another workspace', async () => {
-  const { drawn, now } = await showing(kitesView())
-  await now({ ...kitesView(), list: answer(kites(), [{ id: 'Q4', answer: 'Yes' }], false, 1).list })
+test('follows the file, and another workspace', async () => {
+  const { drawn, text, now } = await showing(kitesView())
+  await now({ ...kitesView(), ...parse(KITES.replace('- State: open\n- After: Q1', '- State: answered\n- After: Q1\n- Answer: Yes')) })
   assert.ok(drawn.find({ text: '1 waiting' }))
-  await now({ workspace: 'sails', list: null, problem: null })
-  assert.match(JSON.stringify(drawn.tree()), /No agent has questions for you in sails/)
+  await now(nothing)
+  assert.match(text(), /There is no \.orca\/grill-list\.md here/)
   await drawn.unmount()
 })
 
-test('exports the whole list as Markdown', async () => {
-  const { drawn, host } = await showing(kitesView())
-  await drawn.press({ text: 'Export' })
-  const [saved] = host.callsOf('files.saveAs') as { suggestedName: string; data: string }[]
-  assert.equal(saved.suggestedName, 'questions-wind-alerts.md')
-  assert.match(saved.data, /Q8: /)
-  await drawn.unmount()
-})
-
-test('says when agents cannot reach it', async () => {
-  const { drawn } = await showing({ workspace: 'sails', list: null, problem: 'Port 1 is not free.' })
-  assert.match(JSON.stringify(drawn.tree()), /Port 1 is not free/)
+test('says what is wrong with a file, and never calls an unread one empty', async () => {
+  const { drawn, text, now } = await showing({ ...kitesView(), notices: ['Q4 has no state, so it counts as open.'] })
+  assert.match(text(), /Check the file.*Q4 has no state.*to answer/)
+  await now({ ...nothing, error: 'It could not be read.' })
+  assert.match(text(), /There may be questions here.*It could not be read/)
+  assert.ok(!text().includes('No questions'))
   await drawn.unmount()
 })
