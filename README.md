@@ -137,6 +137,7 @@ orca plugin update mwg-logan.grill-list
 - The port is fixed, because Orca reads the address from the manifest. All windows of one Orca share one server. A second Orca at the same time, or another program on port 28617, leaves the later one without it: the status bar then says *Grill List: off*, and it tries again every 5 seconds.
 - The server cannot tell which agent is calling. The agent passes the folder it works in.
 - Two agents in one workspace share the list.
+- Orca gives a plugin only part of a very long workspace list. A workspace that is left out gets no tools, and the agent is told to edit the file by hand.
 - It does not cover workspaces on SSH hosts. The panel says so.
 - Deleting the workspace deletes the list.
 - A file over 512 KiB is not read.
@@ -156,13 +157,14 @@ On Windows 11 with Orca 1.4.320 and Node 22.23:
 | Asked what it needs to know before it can plan, without the word "grill" | It put the round in the list first |
 | A question typed into the file without a number | The agent was told, and gave it one |
 
-Those were short lists of ten to thirteen questions, and short conversations. The agents also had a general skill for grilling, which does not mention this plugin.
+Those were short lists of ten to thirteen questions, and short conversations. The agents could also use a general skill for grilling, which does not mention this plugin. Two of the sessions kept the list without opening it: the new one, and the one asked without the word "grill".
 
 Not tested yet:
 
 - A long grilling.
 - Agents other than Claude Code.
 - An installed copy, rather than a development one.
+- Restarting Orca, or updating the plugin, while an agent works.
 - WSL, macOS and Linux.
 
 ## Working on it

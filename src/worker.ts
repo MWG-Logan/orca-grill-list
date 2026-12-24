@@ -111,9 +111,15 @@ export function createActivate(deps: { pollMs: number; port: number; retryMs: nu
 
     const files: Files = {
       async at(folder) {
-        const { workspaces } = await orca.host.call('workspace.list')
+        const { workspaces, truncated } = await orca.host.call('workspace.list')
         const workspace = innermost(workspaces.filter(isLocal), folder)
-        if (!workspace) throw new ListError(`No Orca workspace on this computer holds "${folder}". Pass the absolute path of your working directory.`)
+        if (!workspace) {
+          throw new ListError(
+            truncated
+              ? `Orca has too many workspaces to list them all, and "${folder}" is in none of those it gave. Keep the list in ${FILE} by hand.`
+              : `No Orca workspace on this computer holds "${folder}". Pass the absolute path of your working directory.`
+          )
+        }
         return workspace.path
       },
       read: async (workspace) => (await readList(workspace))?.text ?? '',

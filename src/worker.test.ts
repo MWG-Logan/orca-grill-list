@@ -225,3 +225,8 @@ test('says when the port is taken, and recovers when it is free', async () => {
   await r.listening()
   assert.equal((await r.view()).problem, null)
 })
+
+test('does not deny a workspace when Orca could not list them all', async () => {
+  const r = await rig(workspaceFolder(), { 'workspace.list': { workspaces: [], truncated: true } })
+  assert.match((await r.call('list_open')).text, /too many workspaces to list them all[\s\S]*by hand/)
+})
